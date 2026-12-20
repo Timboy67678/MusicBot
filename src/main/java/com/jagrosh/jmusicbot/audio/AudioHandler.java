@@ -20,6 +20,7 @@ import com.jagrosh.jmusicbot.queue.AbstractQueue;
 import com.jagrosh.jmusicbot.settings.QueueType;
 import com.jagrosh.jmusicbot.utils.TimeUtil;
 import com.jagrosh.jmusicbot.settings.RepeatMode;
+import com.sedmelluq.discord.lavaplayer.filter.equalizer.EqualizerFactory;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayer;
 import com.sedmelluq.discord.lavaplayer.player.event.AudioEventAdapter;
 import com.sedmelluq.discord.lavaplayer.tools.FriendlyException;
@@ -38,6 +39,7 @@ import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.audio.AudioSendHandler;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.User;
+import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
 import net.dv8tion.jda.api.utils.messages.MessageCreateBuilder;
@@ -61,7 +63,8 @@ public class AudioHandler extends AudioEventAdapter implements AudioSendHandler
     private final PlayerManager manager;
     private final AudioPlayer audioPlayer;
     private final long guildId;
-    
+    private final EqualizerFactory equalizer = new EqualizerFactory();
+
     private AudioFrame lastFrame;
     private AbstractQueue<QueuedTrack> queue;
 
@@ -151,6 +154,25 @@ public class AudioHandler extends AudioEventAdapter implements AudioSendHandler
     {
         return audioPlayer;
     }
+
+    /**
+     * Sets this server's volume (0-300). Up to 100 is the player's own volume;
+     * above 100 the player stays at 100 and this server's own equalizer adds gain.
+     * The equalizer is only attached while boosting, so normal playback skips it.
+     */
+    public void applyVolume(int logicalVolume)
+    {
+        audioPlayer.setVolume(Math.min(logicalVolume, 100));
+        if(logicalVolume > 100)
+        {
+            float gain = Math.min((logicalVolume - 100) / 200.0f * 0.25f, 0.25f);
+            for(int band = 0; band < 15; band++) // lavaplayer's equalizer has 15 bands
+                equalizer.setGain(band, gain);
+            audioPlayer.setFilterFactory(equalizer);
+        }
+        else
+            audioPlayer.setFilterFactory(null);
+    }
     
     public RequestMetadata getRequestMetadata()
     {
@@ -228,6 +250,27 @@ public class AudioHandler extends AudioEventAdapter implements AudioSendHandler
     @Override
     public void onTrackException(AudioPlayer player, AudioTrack track, FriendlyException exception) {
         LoggerFactory.getLogger("AudioHandler").error("Track " + track.getIdentifier() + " has failed to play", exception);
+        // Tell the channel, so a skipped song isn't a mystery. onTrackEnd moves on to the next one.
+        try
+        {
+            Guild guild = guild(manager.getBot().getJDA());
+            if(guild == null)
+                return;
+            TextChannel tc = manager.getBot().getNowplayingHandler().getPanelChannel(guild);
+            if(tc == null)
+                tc = manager.getBot().getSettingsManager().getSettings(guildId).getTextChannel(guild);
+            if(tc == null || !tc.canTalk())
+                return;
+            String reason = exception.getMessage() == null || exception.getMessage().isBlank()
+                    ? "unknown error" : exception.getMessage();
+            tc.sendMessage(FormatUtil.filter(manager.getBot().getConfig().getWarning()
+                    + " Couldn't play **" + track.getInfo().title + "**: " + reason + ", skipping."))
+                    .queue(m -> {}, t -> {});
+        }
+        catch(Exception e)
+        {
+            LoggerFactory.getLogger("AudioHandler").warn("Couldn't announce failed track", e);
+        }
     }
 
     @Override

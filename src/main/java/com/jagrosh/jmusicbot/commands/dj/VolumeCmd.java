@@ -64,9 +64,8 @@ public class VolumeCmd extends DJCommand
                 event.reply(event.getClient().getError() + " Volume must be a valid integer between 0 and 300!");
             else
             {
-                handler.getPlayer().setVolume(Math.min(nvolume, 100));
                 settings.setVolume(nvolume);
-                bot.getPlayerManager().applyEqGain(nvolume);
+                handler.applyVolume(nvolume);
                 event.reply(FormatUtil.volumeIcon(nvolume) + " Volume changed from `" + volume + "` to `" + nvolume + "`");
             }
         }
@@ -85,9 +84,8 @@ public class VolumeCmd extends DJCommand
         else
         {
             int nvolume = (int) event.optLong("volume", -1);
-            handler.getPlayer().setVolume(Math.min(nvolume, 100));
             settings.setVolume(nvolume);
-            bot.getPlayerManager().applyEqGain(nvolume);
+            handler.applyVolume(nvolume);
             event.reply(FormatUtil.volumeIcon(nvolume) + " Volume changed from `" + volume + "` to `" + nvolume + "`").setEphemeral(true).queue();
         }
     }

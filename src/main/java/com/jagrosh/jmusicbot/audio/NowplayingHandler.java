@@ -18,10 +18,11 @@ package com.jagrosh.jmusicbot.audio;
 import com.jagrosh.jmusicbot.Bot;
 import com.jagrosh.jmusicbot.entities.Pair;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import net.dv8tion.jda.api.entities.Activity;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Message;
@@ -35,13 +36,16 @@ import net.dv8tion.jda.api.utils.messages.MessageEditData;
  */
 public class NowplayingHandler
 {
+    private static final Logger LOG = LoggerFactory.getLogger(NowplayingHandler.class);
+
     private final Bot bot;
-    private final HashMap<Long,Pair<Long,Long>> lastNP; // guild -> channel,message
-    
+    // Used from the update timer and from Discord's event threads, so it must be thread-safe.
+    private final Map<Long,Pair<Long,Long>> lastNP; // guild -> channel,message
+
     public NowplayingHandler(Bot bot)
     {
         this.bot = bot;
-        this.lastNP = new HashMap<>();
+        this.lastNP = new ConcurrentHashMap<>();
     }
     
     public void init()
@@ -60,41 +64,54 @@ public class NowplayingHandler
         lastNP.remove(guild.getIdLong());
     }
     
+    /** The channel of this server's now-playing panel, or null if it has none. */
+    public TextChannel getPanelChannel(Guild guild)
+    {
+        Pair<Long,Long> pair = lastNP.get(guild.getIdLong());
+        return pair == null ? null : guild.getTextChannelById(pair.getKey());
+    }
+
+    // Runs on a fixed-delay schedule: an exception escaping this method would cancel
+    // the schedule for good and freeze every panel, so each server is handled in its own try.
     private void updateAll()
     {
-        Set<Long> toRemove = new HashSet<>();
         for(long guildId: lastNP.keySet())
         {
-            Guild guild = bot.getJDA().getGuildById(guildId);
-            if(guild==null)
+            try
             {
-                toRemove.add(guildId);
-                continue;
+                updateOne(guildId);
             }
-            Pair<Long,Long> pair = lastNP.get(guildId);
-            TextChannel tc = guild.getTextChannelById(pair.getKey());
-            if(tc==null)
+            catch(Exception e)
             {
-                toRemove.add(guildId);
-                continue;
-            }
-            AudioHandler handler = (AudioHandler)guild.getAudioManager().getSendingHandler();
-            MessageCreateData msg = handler.getNowPlaying(bot.getJDA());
-            if(msg==null)
-            {
-                msg = handler.getNoMusicPlaying(bot.getJDA());
-                toRemove.add(guildId);
-            }
-            try 
-            {
-                tc.editMessageById(pair.getValue(), MessageEditData.fromCreateData(msg)).queue(m->{}, t -> lastNP.remove(guildId));
-            } 
-            catch(Exception e) 
-            {
-                toRemove.add(guildId);
+                LOG.warn("Now-playing update failed for guild {}", guildId, e);
+                lastNP.remove(guildId);
             }
         }
-        toRemove.forEach(id -> lastNP.remove(id));
+    }
+
+    private void updateOne(long guildId)
+    {
+        Guild guild = bot.getJDA().getGuildById(guildId);
+        Pair<Long,Long> pair = lastNP.get(guildId);
+        if(guild==null || pair==null)
+        {
+            lastNP.remove(guildId);
+            return;
+        }
+        TextChannel tc = guild.getTextChannelById(pair.getKey());
+        AudioHandler handler = (AudioHandler)guild.getAudioManager().getSendingHandler();
+        if(tc==null || handler==null)
+        {
+            lastNP.remove(guildId);
+            return;
+        }
+        MessageCreateData msg = handler.getNowPlaying(bot.getJDA());
+        if(msg==null)
+        {
+            msg = handler.getNoMusicPlaying(bot.getJDA());
+            lastNP.remove(guildId, pair);
+        }
+        tc.editMessageById(pair.getValue(), MessageEditData.fromCreateData(msg)).queue(m->{}, t -> lastNP.remove(guildId, pair));
     }
 
     // "event"-based methods
