@@ -27,12 +27,14 @@ import com.sedmelluq.discord.lavaplayer.tools.FriendlyException;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrackEndReason;
 import com.sedmelluq.discord.lavaplayer.track.playback.AudioFrame;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
 import com.jagrosh.jmusicbot.settings.Settings;
 import com.jagrosh.jmusicbot.utils.FormatUtil;
+import java.awt.Color;
 import java.nio.ByteBuffer;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
@@ -314,7 +316,8 @@ public class AudioHandler extends AudioEventAdapter implements AudioSendHandler
             MessageCreateBuilder mb = new MessageCreateBuilder();
             mb.setContent(FormatUtil.filter(manager.getBot().getConfig().getSuccess()+" **Now Playing in "+guild.getSelfMember().getVoiceState().getChannel().getAsMention()+"...**"));
             EmbedBuilder eb = new EmbedBuilder();
-            eb.setColor(guild.getSelfMember().getColors().getPrimary());
+            Color sourceColor = sourceColor(track);
+            eb.setColor(sourceColor != null ? sourceColor : guild.getSelfMember().getColors().getPrimary());
             RequestMetadata rm = getRequestMetadata();
             if(rm.getOwner() != 0L)
             {
@@ -346,11 +349,40 @@ public class AudioHandler extends AudioEventAdapter implements AudioSendHandler
             if(track.getInfo().author != null && !track.getInfo().author.isEmpty())
                 eb.setFooter("Source: " + track.getInfo().author, null);
 
-            double progress = (double)audioPlayer.getPlayingTrack().getPosition()/track.getDuration();
-            eb.setDescription(getStatusEmoji()
-                    + " "+FormatUtil.progressBar(progress)
-                    + " `[" + TimeUtil.formatTime(track.getPosition()) + "/" + TimeUtil.formatTime(track.getDuration()) + "]` "
-                    + FormatUtil.volumeIcon(audioPlayer.getVolume()));
+            StringBuilder desc = new StringBuilder();
+            if(track.getInfo().isStream)
+            {
+                // A stream has no length, so a progress bar would sit at the start forever.
+                desc.append(getStatusEmoji()).append(" \uD83D\uDD34 **LIVE** `[") // 🔴
+                    .append(TimeUtil.formatTime(track.getPosition())).append("]` ");
+            }
+            else
+            {
+                double progress = (double)track.getPosition()/track.getDuration();
+                desc.append(getStatusEmoji()).append(" ").append(FormatUtil.progressBar(progress))
+                    .append(" `[").append(TimeUtil.formatTime(track.getPosition())).append("/")
+                    .append(TimeUtil.formatTime(track.getDuration())).append("]` ");
+            }
+            desc.append(FormatUtil.volumeIcon(audioPlayer.getVolume()));
+
+            try
+            {
+                // Copy first: commands can change the queue on another thread while we read it.
+                List<QueuedTrack> upcoming = new ArrayList<>(queue.getList());
+                if(!upcoming.isEmpty())
+                {
+                    AudioTrack next = upcoming.get(0).getTrack();
+                    StringBuilder up = new StringBuilder("\n\n**Up next:** ").append(shorten(next.getInfo().title, 80));
+                    if(!next.getInfo().isStream)
+                        up.append(" `[").append(TimeUtil.formatTime(next.getDuration())).append("]`");
+                    desc.append(up).append("\n").append(queueSummary(upcoming));
+                }
+            }
+            catch(RuntimeException e)
+            {
+                // The queue changed mid-copy: leave "Up next" out this time, the next refresh has it.
+            }
+            eb.setDescription(desc.toString());
 
             RepeatMode repeatMode = manager.getBot().getSettingsManager().getSettings(guildId).getRepeatMode();
             mb.addComponents(buildPlayerControls(guildId, audioPlayer.isPaused(), repeatMode));
@@ -370,6 +402,49 @@ public class AudioHandler extends AudioEventAdapter implements AudioSendHandler
                 .setDescription(STOP_EMOJI+" "+FormatUtil.progressBar(-1)+" "+FormatUtil.volumeIcon(audioPlayer.getVolume()))
                 .setColor(guild.getSelfMember().getColors().getPrimary())
                 .build()).build();
+    }
+
+    /** Embed colour for the track's source, or null to use the bot's role colour. */
+    private static Color sourceColor(AudioTrack track)
+    {
+        if(track.getSourceManager() == null)
+            return null;
+        switch(track.getSourceManager().getSourceName())
+        {
+            case "youtube":    return new Color(0xFF0033);
+            case "soundcloud": return new Color(0xFF5500);
+            case "spotify":    return new Color(0x1DB954);
+            case "bandcamp":   return new Color(0x1DA0C3);
+            case "twitch":     return new Color(0x9146FF);
+            case "vimeo":      return new Color(0x1AB7EA);
+            default:           return null;
+        }
+    }
+
+    /** "3 songs in queue · 12:34 total" (live streams have no length, so they are counted apart). */
+    private static String queueSummary(List<QueuedTrack> upcoming)
+    {
+        long total = 0;
+        int streams = 0;
+        for(QueuedTrack qt : upcoming)
+        {
+            if(qt.getTrack().getInfo().isStream)
+                streams++;
+            else
+                total += qt.getTrack().getDuration();
+        }
+        int n = upcoming.size();
+        StringBuilder sb = new StringBuilder("*").append(n).append(n == 1 ? " song" : " songs").append(" in queue");
+        if(n > streams)
+            sb.append(" \u00B7 ").append(TimeUtil.formatTime(total)).append(" total"); // ·
+        if(streams > 0)
+            sb.append(" \u00B7 ").append(streams).append(" live");
+        return sb.append("*").toString();
+    }
+
+    private static String shorten(String s, int max)
+    {
+        return s == null ? "" : s.length() <= max ? s : s.substring(0, max - 1) + "\u2026"; // …
     }
 
     public String getStatusEmoji()

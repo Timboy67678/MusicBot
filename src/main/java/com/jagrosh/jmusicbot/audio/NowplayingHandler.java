@@ -42,6 +42,9 @@ public class NowplayingHandler
     // Used from the update timer and from Discord's event threads, so it must be thread-safe.
     private final Map<Long,Pair<Long,Long>> lastNP; // guild -> channel,message
 
+    // guild -> what the panel last showed, to skip edits that would change nothing
+    private final Map<Long,String> lastSent = new ConcurrentHashMap<>();
+
     public NowplayingHandler(Bot bot)
     {
         this.bot = bot;
@@ -57,11 +60,13 @@ public class NowplayingHandler
     public void setLastNPMessage(Message m)
     {
         lastNP.put(m.getGuild().getIdLong(), new Pair<>(m.getChannelIdLong(), m.getIdLong()));
+        lastSent.remove(m.getGuild().getIdLong());
     }
-    
+
     public void clearLastNPMessage(Guild guild)
     {
         lastNP.remove(guild.getIdLong());
+        lastSent.remove(guild.getIdLong());
     }
     
     /** The channel of this server's now-playing panel, or null if it has none. */
@@ -85,6 +90,7 @@ public class NowplayingHandler
             {
                 LOG.warn("Now-playing update failed for guild {}", guildId, e);
                 lastNP.remove(guildId);
+                lastSent.remove(guildId);
             }
         }
     }
@@ -110,8 +116,29 @@ public class NowplayingHandler
         {
             msg = handler.getNoMusicPlaying(bot.getJDA());
             lastNP.remove(guildId, pair);
+            lastSent.remove(guildId);
         }
-        tc.editMessageById(pair.getValue(), MessageEditData.fromCreateData(msg)).queue(m->{}, t -> lastNP.remove(guildId, pair));
+        else
+        {
+            // Paused, or a stream whose clock we can't see change: don't send Discord an identical edit.
+            String sig = signature(msg, handler.getPlayer().isPaused(),
+                    bot.getSettingsManager().getSettings(guildId).getRepeatMode());
+            if(sig.equals(lastSent.get(guildId)))
+                return;
+            lastSent.put(guildId, sig);
+        }
+        tc.editMessageById(pair.getValue(), MessageEditData.fromCreateData(msg)).queue(m->{}, t -> {
+            lastNP.remove(guildId, pair);
+            lastSent.remove(guildId);
+        });
+    }
+
+    // What the panel shows: text and embed, plus the button states (pause, repeat) not in the embed.
+    private static String signature(MessageCreateData msg, boolean paused, Object repeatMode)
+    {
+        StringBuilder sb = new StringBuilder(msg.getContent()).append('|').append(paused).append('|').append(repeatMode);
+        msg.getEmbeds().forEach(e -> sb.append('|').append(e.toData()));
+        return sb.toString();
     }
 
     // "event"-based methods
